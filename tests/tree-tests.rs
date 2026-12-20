@@ -943,6 +943,128 @@ fn ola_roundtrip_newick_5() {
     }
 }
 
+// ── to_vec_with_order ───────────────────────────────────────────────────────
+
+fn owned(taxa: &[&str]) -> Vec<String> {
+    taxa.iter().map(|s| s.to_string()).collect()
+}
+
+/// Encoding under the pre-order leaf ordering reproduces `to_vec` exactly.
+#[test]
+fn ola_with_order_preorder_matches_to_vec() {
+    for newick in &[
+        "((A,B),(C,(D,E)));",
+        "(((A,B),(C,D)),(E,F));",
+        "(A,(B,(C,(D,E))));",
+    ] {
+        let tree = PhyloTree::from_newick(newick.as_bytes()).unwrap();
+        let default = tree.to_vec();
+        let ordered = tree.to_vec_with_order(&default.taxa).unwrap();
+        assert_eq!(default.taxa, ordered.taxa, "taxa mismatch for {newick}");
+        assert_eq!(
+            default.indices, ordered.indices,
+            "indices mismatch for {newick}"
+        );
+    }
+}
+
+/// Hand-computed encodings of ((A,B),(C,D)) under two non-pre-order orderings.
+#[test]
+fn ola_with_order_hand_computed() {
+    let tree = PhyloTree::from_newick("((A,B),(C,D));".as_bytes()).unwrap();
+
+    // σ = D,C,B,A: C→D(0); B→(D,C) node, -max(0,1) = -1; A→B(2)
+    let ola = tree
+        .to_vec_with_order(&owned(&["D", "C", "B", "A"]))
+        .unwrap();
+    assert_eq!(ola.taxa, owned(&["D", "C", "B", "A"]));
+    assert_eq!(ola.indices, vec![0, -1, 2]);
+
+    // σ = A,C,B,D: C→A(0); B→A(0) in ((A,B),C); D→C(1)
+    let ola = tree
+        .to_vec_with_order(&owned(&["A", "C", "B", "D"]))
+        .unwrap();
+    assert_eq!(ola.taxa, owned(&["A", "C", "B", "D"]));
+    assert_eq!(ola.indices, vec![0, 0, 1]);
+}
+
+/// Under every ordering of every 5-taxon test tree, decoding the vector rebuilds the same topology: the decoded tree has RF distance 0 to the original and re-encodes to the same vector.
+#[test]
+fn ola_with_order_roundtrip_all_permutations() {
+    for newick in &[
+        "((A,B),(C,(D,E)));",
+        "(((A,B),C),(D,E));",
+        "(A,(B,(C,(D,E))));",
+    ] {
+        let tree = PhyloTree::from_newick(newick.as_bytes()).unwrap();
+        for order in owned(&["A", "B", "C", "D", "E"])
+            .into_iter()
+            .permutations(5)
+        {
+            let ola = tree.to_vec_with_order(&order).unwrap();
+            assert_eq!(ola.taxa, order);
+            assert_eq!(ola.indices.len(), 4);
+            let decoded = PhyloTree::from_vec(ola.clone());
+            assert_eq!(
+                decoded.to_vec_with_order(&order).unwrap().indices,
+                ola.indices,
+                "re-encoding mismatch for {newick} under {order:?}"
+            );
+            assert_eq!(
+                tree.rf(&decoded),
+                0,
+                "topology changed for {newick} under {order:?}"
+            );
+        }
+    }
+}
+
+/// Orderings that are not a permutation of the leaf taxa are rejected.
+#[test]
+fn ola_with_order_rejects_bad_orderings() {
+    let tree = PhyloTree::from_newick("((A,B),(C,D))E;".as_bytes()).unwrap();
+    let bad = [
+        owned(&["A", "B", "C"]),           // missing a taxon
+        owned(&["A", "B", "C", "D", "D"]), // too long
+        owned(&["A", "B", "C", "C"]),      // repeated taxon
+        owned(&["A", "B", "C", "X"]),      // unknown taxon
+        owned(&["A", "B", "C", "E"]),      // internal-node label
+    ];
+    for order in &bad {
+        assert_eq!(
+            tree.to_vec_with_order(order).unwrap_err(),
+            TreeError::TaxonOrderMismatch,
+            "accepted {order:?}"
+        );
+    }
+}
+
+/// Trees with polytomies cannot be OLA-encoded.
+#[test]
+fn ola_with_order_rejects_non_binary() {
+    let tree = PhyloTree::from_newick("((A,B,C),D);".as_bytes()).unwrap();
+    let err = tree
+        .to_vec_with_order(&owned(&["A", "B", "C", "D"]))
+        .unwrap_err();
+    assert!(matches!(err, TreeError::NotBinary(_)), "got {err:?}");
+}
+
+/// A single-leaf tree keeps its taxon through encoding and decoding.
+#[test]
+fn ola_single_leaf_roundtrip() {
+    let decoded = PhyloTree::from_vec(OLATree {
+        taxa: owned(&["A"]),
+        indices: vec![],
+    });
+    let ola = decoded.to_vec();
+    assert_eq!(ola.taxa, owned(&["A"]));
+    assert!(ola.indices.is_empty());
+    assert_eq!(
+        decoded.to_vec_with_order(&owned(&["A"])).unwrap().taxa,
+        owned(&["A"])
+    );
+}
+
 /// LCA of two nodes computed straight from parent links, with no index and no
 /// euler walk. Deliberately naive: it is the oracle the precomputed path is
 /// checked against, so it must share nothing with it.
