@@ -1,6 +1,6 @@
 [package]
 name = "phylo"
-version = "6.0.0"
+version = "7.0.0"
 edition = "2021"
 rust-version = "1.87"
 
@@ -29,6 +29,9 @@ exclude = [
     "/.git-blame-ignore-revs",
     # Its only entry lived under comparison/, so it now points at nothing shipped.
     "/.gitmodules",
+    # Nix dev shell
+    "/flake.nix",
+    "/flake.lock",
 ]
 
 [lib]
