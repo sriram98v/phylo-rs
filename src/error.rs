@@ -99,6 +99,12 @@ pub enum TreeError {
     /// The two trees do not span the same taxa, so they cannot be compared
     #[error("trees do not span the same taxa set")]
     TaxaSetMismatch,
+    /// A taxon ordering containing repeat/unknown/internal-node/missing labels
+    #[error("taxon ordering is invalid for this tree: a taxon is repeated, unknown, an internal-node label, or missing")]
+    TaxonOrderMismatch,
+    /// The operation requires a binary tree
+    #[error("node {0} has more than two children; operation requires a binary tree")]
+    NotBinary(usize),
 }
 
 /// A type for errors during ancestral sequence reconstruction
