@@ -23,3 +23,7 @@ comparison/gotree/time/*
 # Local Claude Code config -- developer-local, not for the remote.
 /CLAUDE.md
 /.claude/
+
+# direnv
+/.direnv
+.envrc
