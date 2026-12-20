@@ -99,11 +99,11 @@ pub enum TreeError {
     /// The two trees do not span the same taxa, so they cannot be compared
     #[error("trees do not span the same taxa set")]
     TaxaSetMismatch,
-    /// A taxon ordering does not name every leaf taxon of the tree exactly once
-    #[error("taxon ordering must name every leaf taxon of the tree exactly once")]
+    /// A taxon ordering containing repeat/unknown/internal-node/missing labels
+    #[error("taxon ordering is invalid for this tree: a taxon is repeated, unknown, an internal-node label, or missing")]
     TaxonOrderMismatch,
-    /// The operation requires a binary tree, and this internal node does not have exactly two children
-    #[error("node {0} does not have exactly two children; operation requires a binary tree")]
+    /// The operation requires a binary tree
+    #[error("node {0} has more than two children; operation requires a binary tree")]
     NotBinary(usize),
 }
 
