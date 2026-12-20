@@ -1383,11 +1383,6 @@ mod simple_rooted_tree {
         Z: NodeWeight,
     {
         /// Decodes an OLATree into a rooted binary tree.
-        ///
-        /// Leaf ordering σ is taken from `ola.taxa`: leaf l_j has index j.
-        /// Each `ola.indices[i-1]` identifies the sibling of l_i in the
-        /// restricted tree T^i — a non-negative value is a leaf index, a
-        /// negative value is an internal node index.
         fn from_vec(ola: OLATree<T>) -> Self {
             let n = ola.taxa.len();
 

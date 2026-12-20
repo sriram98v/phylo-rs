@@ -826,7 +826,7 @@ fn ola_to_vec_left_comb() {
     let (taxa, indices) = ola_encode("((A,B),C);");
     assert_eq!(taxa, vec!["A", "B", "C"]);
     // i=1: sibling of B = A(0)        → 0
-    // i=2: sibling of C = (A,B) node  → -max(μ(A)=0, μ(B)=1) = -1
+    // i=2: sibling of C = (A,B) node  → -max(minleaf(A)=0, minleaf(B)=1) = -1
     assert_eq!(indices, vec![0, -1]);
 }
 
@@ -973,14 +973,12 @@ fn ola_with_order_preorder_matches_to_vec() {
 fn ola_with_order_hand_computed() {
     let tree = PhyloTree::from_newick("((A,B),(C,D));".as_bytes()).unwrap();
 
-    // σ = D,C,B,A: C→D(0); B→(D,C) node, -max(0,1) = -1; A→B(2)
     let ola = tree
         .to_vec_with_order(&owned(&["D", "C", "B", "A"]))
         .unwrap();
     assert_eq!(ola.taxa, owned(&["D", "C", "B", "A"]));
     assert_eq!(ola.indices, vec![0, -1, 2]);
 
-    // σ = A,C,B,D: C→A(0); B→A(0) in ((A,B),C); D→C(1)
     let ola = tree
         .to_vec_with_order(&owned(&["A", "C", "B", "D"]))
         .unwrap();
@@ -1063,6 +1061,108 @@ fn ola_single_leaf_roundtrip() {
         decoded.to_vec_with_order(&owned(&["A"])).unwrap().taxa,
         owned(&["A"])
     );
+}
+
+/// Nodes with a single child carry no topology, so they do not block the encoding.
+#[test]
+fn ola_with_order_suppresses_unary_nodes() {
+    let tree = PhyloTree::from_newick("(((A,B)),C);".as_bytes()).unwrap();
+    let ola = tree.to_vec_with_order(&owned(&["A", "B", "C"])).unwrap();
+    assert_eq!(ola.indices, vec![0, -1]);
+}
+
+/// Hand-computed encoding of ((A,B),(C,(D,E))) restricted to E, A, C, which induces (A,(C,E)).
+#[test]
+fn ola_sub_vec_hand_computed() {
+    let tree = PhyloTree::from_newick("((A,B),(C,(D,E)));".as_bytes()).unwrap();
+    // order = E,A,C: A→E(0); C→E(0), since LCA(C,E) lies below LCA(C,A)
+    let ola = tree
+        .to_sub_vec_with_order(&owned(&["E", "A", "C"]))
+        .unwrap();
+    assert_eq!(ola.taxa, owned(&["E", "A", "C"]));
+    assert_eq!(ola.indices, vec![0, 0]);
+}
+
+/// For every ordered subset of at least two taxa, the encoding equals the full encoding of the tree contracted to those taxa, and decodes to a tree at RF distance 0 from it.
+#[test]
+fn ola_sub_vec_matches_contracted_tree() {
+    let taxa = owned(&["A", "B", "C", "D", "E", "F"]);
+    for newick in &[
+        "(((A,B),(C,D)),(E,F));",
+        "(A,(B,(C,(D,(E,F)))));",
+        "((A,(B,C)),((D,E),F));",
+    ] {
+        let tree = PhyloTree::from_newick(newick.as_bytes()).unwrap();
+        for k in 2..=taxa.len() {
+            for order in taxa.iter().cloned().permutations(k) {
+                let ids = order
+                    .iter()
+                    .map(|t| tree.get_taxa_node_id(t).unwrap())
+                    .collect_vec();
+                let contracted = tree.contract_tree(&ids).unwrap();
+                let sub = tree.to_sub_vec_with_order(&order).unwrap();
+                assert_eq!(
+                    sub,
+                    contracted.to_vec_with_order(&order).unwrap(),
+                    "encoding mismatch for {newick} under {order:?}"
+                );
+                assert_eq!(
+                    PhyloTree::from_vec(sub).rf(&contracted),
+                    0,
+                    "topology changed for {newick} under {order:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A polytomy only blocks the encoding when the subset keeps more than two of its branches.
+#[test]
+fn ola_sub_vec_polytomies() {
+    let tree = PhyloTree::from_newick("((A,B,C),D);".as_bytes()).unwrap();
+
+    // Restricted to ((A,B),D). order = A,B,D: B→A(0); D→(A,B) node, -max(0,1) = -1
+    let ola = tree
+        .to_sub_vec_with_order(&owned(&["A", "B", "D"]))
+        .unwrap();
+    assert_eq!(ola.indices, vec![0, -1]);
+
+    let err = tree
+        .to_sub_vec_with_order(&owned(&["A", "B", "C"]))
+        .unwrap_err();
+    assert!(matches!(err, TreeError::NotBinary(_)), "got {err:?}");
+}
+
+/// Missing taxa are allowed; repeated, unknown and internal-node taxa are not.
+#[test]
+fn ola_sub_vec_rejects_bad_orderings() {
+    let tree = PhyloTree::from_newick("((A,B),(C,D))E;".as_bytes()).unwrap();
+    let bad = [
+        owned(&["A", "B", "A"]), // repeated taxon
+        owned(&["A", "X"]),      // unknown taxon
+        owned(&["A", "E"]),      // internal-node label
+    ];
+    for order in &bad {
+        assert_eq!(
+            tree.to_sub_vec_with_order(order).unwrap_err(),
+            TreeError::TaxonOrderMismatch,
+            "accepted {order:?}"
+        );
+    }
+}
+
+/// Subsets with fewer than two taxa have no siblings to record.
+#[test]
+fn ola_sub_vec_small_subsets() {
+    let tree = PhyloTree::from_newick("((A,B),(C,D));".as_bytes()).unwrap();
+
+    let empty = tree.to_sub_vec_with_order(&[]).unwrap();
+    assert!(empty.taxa.is_empty());
+    assert!(empty.indices.is_empty());
+
+    let single = tree.to_sub_vec_with_order(&owned(&["C"])).unwrap();
+    assert_eq!(single.taxa, owned(&["C"]));
+    assert!(single.indices.is_empty());
 }
 
 /// LCA of two nodes computed straight from parent links, with no index and no

@@ -379,7 +379,7 @@ pub trait ContractTree: EulerWalk + DFS {
 /// A struct representing an Ordered Leaf Array tree
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OLATree<T: NodeTaxa> {
-    /// Taxa labels in leaf ordering σ
+    /// Taxa labels in leaf ordering
     pub taxa: Vec<T>,
     /// OLA indices: non-negative values are leaf indices, negative values are internal node indices
     pub indices: Vec<i64>,
@@ -412,9 +412,8 @@ where
     }
 }
 
-/// Encodes the leaves `leaf_ids` of `tree` as an OLA vector, taking their order in the slice as the leaf ordering σ.
-///
-/// The caller guarantees that `leaf_ids` lists every leaf of `tree` exactly once, that every leaf is labelled, and that `tree` is binary.
+/// Encodes the leaves `leaf_ids` of `tree` as an OLA vector, taking their order in the slice as the
+/// leaf ordering. Leaves left out of `leaf_ids` are ignored, which encodes that restricted tree.
 fn encode_leaf_order<Tr>(tree: &Tr, leaf_ids: &[TreeNodeID<Tr>]) -> OLATree<TreeNodeMeta<Tr>>
 where
     Tr: OLA,
@@ -422,7 +421,7 @@ where
 {
     let n = leaf_ids.len();
 
-    // Collect taxa labels in leaf ordering σ
+    // Collect taxa labels in leaf ordering
     let taxa: Vec<TreeNodeMeta<Tr>> = leaf_ids
         .iter()
         .map(|&id| {
@@ -471,13 +470,10 @@ where
         let sibling_indices: Vec<usize> = (0..i).filter(|&j| lcas[j] == p_id).collect();
 
         let entry = if sibling_indices.len() == 1 {
-            // Sibling is a single leaf: entry = its index in σ (non-negative)
+            // Sibling is a single leaf: entry = its index in the ordering (non-negative)
             sibling_indices[0] as i64
         } else {
             // Sibling is an internal node.
-            // index(v) = -max(μ(c1), μ(c2)), where μ(c) = min leaf index in child c's subtree.
-            // The sibling node in T^i is the LCA of all sibling leaves in the original tree.
-            // Split sibling_indices by which child of sib_id each leaf descends through.
             let sib_leaf_ids: Vec<TreeNodeID<Tr>> =
                 sibling_indices.iter().map(|&j| leaf_ids[j]).collect();
             let sib_id = oracle.get_lca_id(&sib_leaf_ids);
@@ -512,12 +508,12 @@ where
 {
     /// Constructs a tree from an OLATree representation
     ///
-    /// `ola.taxa` is the leaf ordering σ the vector was encoded under, so a vector from [`OLA::to_vec_with_order`] decodes the same way as one from [`OLA::to_vec`].
+    /// `ola.taxa` is the leaf ordering the vector was encoded under, so a vector from [`OLA::to_vec_with_order`] decodes the same way as one from [`OLA::to_vec`].
     fn from_vec(ola: OLATree<TreeNodeMeta<Self>>) -> Self;
 
     /// Converts the tree into an OLATree representation.
     ///
-    /// Leaves are ordered by pre-order DFS traversal to establish the leaf ordering σ. Each index entry is either a leaf index (≥ 0) or an internal node index (< 0). To encode under an ordering of your choosing, use [`OLA::to_vec_with_order`].
+    /// Leaves are ordered by pre-order DFS traversal to establish the leaf ordering. Each index entry is either a leaf index (>= 0) or an internal node index (< 0). To encode under an ordering of your choosing, use [`OLA::to_vec_with_order`].
     fn to_vec(&self) -> OLATree<TreeNodeMeta<Self>> {
         let leaf_ids: Vec<TreeNodeID<Self>> = self
             .preord_ids(self.get_root_id())
@@ -527,13 +523,15 @@ where
         encode_leaf_order(self, &leaf_ids)
     }
 
-    /// Converts the tree into an OLATree representation under the leaf ordering σ given by `order`.
+    /// Converts the tree into an OLATree representation under the leaf ordering given by `order`.
     ///
-    /// `order[j]` is the taxon of leaf l_j, so the returned `taxa` equals `order`. The same topology encodes to a different vector under a different ordering, and [`OLA::from_vec`] inverts either one.
+    /// `order[j]` is the taxon of leaf l_j, so the returned `taxa` equals `order`. To encode only
+    /// some of the taxa, use [`OLA::to_sub_vec_with_order`].
     ///
     /// # Errors
     ///
-    /// [`TreeError::TaxonOrderMismatch`] if `order` does not name every leaf taxon of the tree exactly once: a taxon is missing, repeated, unknown to the tree, or labels an internal node. [`TreeError::NotBinary`] if some internal node does not have exactly two children, since OLA only encodes binary trees.
+    /// [`TreeError::TaxonOrderMismatch`] if `order` does not name every leaf taxon of the tree exactly once: no repeated/missing/unknown/internal labels.
+    /// [`TreeError::NotBinary`] if some node has more than two children. Unifurcations are suppressed automatically.
     fn to_vec_with_order(
         &self,
         order: &[TreeNodeMeta<Self>],
@@ -541,7 +539,18 @@ where
         if order.len() != self.get_leaf_ids().count() {
             return Err(TreeError::TaxonOrderMismatch);
         }
+        self.to_sub_vec_with_order(order)
+    }
 
+    /// Converts the tree restricted to the taxa in `order` into an OLATree representation, under the leaf ordering given by `order`.
+    ///
+    /// # Errors
+    ///
+    /// [`TreeError::TaxonOrderMismatch`] if `order` repeats a taxon, names a taxon unknown to the tree, or names one that labels an internal node. [`TreeError::NotBinary`] if the restricted tree is not binary, that is, some node has more than two children whose subtrees hold a taxon from `order`. A tree with polytomies can still be encoded on a subset that leaves each of them with at most two such children.
+    fn to_sub_vec_with_order(
+        &self,
+        order: &[TreeNodeMeta<Self>],
+    ) -> Result<OLATree<TreeNodeMeta<Self>>, TreeError> {
         let mut seen: HashSet<TreeNodeID<Self>> = HashSet::default();
         let leaf_ids = order
             .iter()
@@ -558,10 +567,27 @@ where
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        if let Some(id) = self
-            .get_node_ids()
-            .find(|&id| !self.is_leaf(id) && self.get_node_children_ids(id).len() != 2)
-        {
+        // Mark every node on a path from a chosen leaf to the root. A walk stops at the first node already marked, so marking touches each node at most once.
+        let mut marked: HashSet<TreeNodeID<Self>> = HashSet::default();
+        for &leaf in &leaf_ids {
+            let mut current = Some(leaf);
+            while let Some(id) = current {
+                if !marked.insert(id) {
+                    break;
+                }
+                current = self.get_node_parent_id(id);
+            }
+        }
+
+        // The restricted tree's children of a node are its marked children, so a node with more than two of them is a polytomy that survives the restriction. Scanning in node-id order keeps the reported node deterministic.
+        if let Some(id) = self.get_node_ids().find(|&id| {
+            marked.contains(&id)
+                && self
+                    .get_node_children_ids(id)
+                    .filter(|child| marked.contains(child))
+                    .count()
+                    > 2
+        }) {
             return Err(TreeError::NotBinary(id.into()));
         }
 
